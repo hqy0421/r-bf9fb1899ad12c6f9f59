@@ -37,7 +37,8 @@ class Recording:
             raise RuleError("Use a known channel and a non-empty [start_ms, end_ms) in the recording")
         return {"start_ms": start, "end_ms": end, "channel": channel}
 
-    def clip(self, start, end, channel):
+    def mono_interval(self, start, end, channel):
+        """Return the raw little-endian PCM bytes of one mono interval."""
         self.span(start, end, channel)
         per_ms = self.rate // 1000
         with wave.open(str(self.path), "rb") as source:
@@ -49,8 +50,27 @@ class Recording:
         mono = bytearray()
         for offset in range(index, len(interleaved), frame_width):
             mono.extend(interleaved[offset:offset + width])
+        return bytes(mono)
+
+    def clip(self, start, end, channel):
+        mono = self.mono_interval(start, end, channel)
         buffer = io.BytesIO()
         with wave.open(buffer, "wb") as audio:
-            audio.setparams((1, width, self.rate, 0, "NONE", "not compressed"))
+            audio.setparams((1, self.width, self.rate, 0, "NONE", "not compressed"))
+            audio.writeframes(mono)
+        return buffer.getvalue()
+
+    def join_clips(self, ranges):
+        """Concatenate ordered mono ranges back-to-back.
+
+        Only the supplied speech ranges are copied, so every gap between them
+        (an interruption, a pause, or a short cross-talk interval) is skipped
+        rather than played as part of the speaker's utterance.
+        """
+        mono = b"".join(self.mono_interval(item["start_ms"], item["end_ms"], item["channel"])
+                        for item in ranges)
+        buffer = io.BytesIO()
+        with wave.open(buffer, "wb") as audio:
+            audio.setparams((1, self.width, self.rate, 0, "NONE", "not compressed"))
             audio.writeframes(mono)
         return buffer.getvalue()

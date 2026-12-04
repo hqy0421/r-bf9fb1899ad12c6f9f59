@@ -58,19 +58,23 @@ def audit_trail(state, ident):
             objections[item["revision_id"]].append(item)
     selections = {key: [] for key in objections}
     for entry in state["quotes"].values():
-        key = entry["revision_id"]
-        if key in selections:
-            selections[key].append(entry["id"])
+        revision_ids = ([spec["revision_id"] for spec in entry["segments"]]
+                        if entry.get("kind") == "combined" else [entry["revision_id"]])
+        for key in revision_ids:
+            if key in selections:
+                selections[key].append(entry["id"])
     citations = {key: [] for key in objections}
     for edition in state["editions"].values():
         for entry in edition["sections"]:
             for item in entry["citations"]:
-                key = item["revision_id"]
-                if key in citations:
-                    citations[key].append({
-                        "edition": edition["id"], "title": edition["title"],
-                        "section": entry["title"], "quote": item["quote_id"],
-                    })
+                revision_ids = ([segment["revision_id"] for segment in item["segments"]]
+                                if item.get("kind") == "combined" else [item["revision_id"]])
+                for key in revision_ids:
+                    if key in citations:
+                        citations[key].append({
+                            "edition": edition["id"], "title": edition["title"],
+                            "section": entry["title"], "quote": item["quote_id"],
+                        })
     return {
         "selected": ident, "observation": observation,
         "history": [{

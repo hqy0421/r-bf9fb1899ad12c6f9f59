@@ -6,7 +6,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from .audio import playlists, recognition
-from .edition import drafts, publication
+from .edition import catalog, drafts, publication
 from .review import assignments, dispute, editorial, terminology, worksheet
 from .storage.ledger import Ledger, RuleError, require
 from .audio.recording import Recording
@@ -48,6 +48,11 @@ class Hearing:
             return 200, self.recording.path.read_bytes(), "audio/wav"
         if parts == ["clip"]:
             args = parse_qs(query, keep_blank_values=True)
+            if "quote_id" in args:
+                if set(args) != {"quote_id"} or any(len(vals) != 1 for vals in args.values()):
+                    raise RuleError("A quote clip needs only quote_id")
+                _, quote_state = self.ledger.read()
+                return 200, publication.quote_audio(quote_state, args["quote_id"][0], self.recording), "audio/wav"
             if set(args) != {"start_ms", "end_ms", "channel"} or any(len(vals) != 1 for vals in args.values()):
                 raise RuleError("A clip needs start_ms, end_ms, and channel")
             try:
@@ -57,6 +62,17 @@ class Hearing:
             return 200, self.recording.clip(start, end, args["channel"][0]), "audio/wav"
 
         revision, state = self.ledger.read()
+        if parts == ["quotes"]:
+            return 200, {"quotes": catalog.quotes(state)}, None
+        if len(parts) == 2 and parts[0] == "quotes":
+            return 200, require(state["quotes"], parts[1], "quote"), None
+        if len(parts) == 3 and parts[0] == "quotes" and parts[2] in ("audio", "play"):
+            return 200, publication.quote_audio(state, parts[1], self.recording), "audio/wav"
+        if parts in (["combined-audio"], ["combined-clip"]):
+            args = parse_qs(query, keep_blank_values=True)
+            if set(args) != {"quote_id"} or len(args.get("quote_id", [])) != 1:
+                raise RuleError("A combined clip needs one quote_id")
+            return 200, publication.quote_audio(state, args["quote_id"][0], self.recording), "audio/wav"
         if parts in (["tools", "worksheet"], ["tools", "worksheet.csv"]):
             params = requests.query_values(query)
             expected = params.get("expected_revision")
@@ -118,7 +134,8 @@ class Hearing:
                 return 201, dispute.file_objection(state, body), None
             if len(parts) == 3 and parts[0] == "objections" and parts[2] == "resolve":
                 return 200, dispute.resolve(state, self.recording, parts[1], body), None
-            if parts == ["quotes"]:
+            if parts in (["quotes"], ["quotes", "combined"], ["quotes", "combine"],
+                        ["combined-quotes"], ["combined"]):
                 return 201, publication.quote(state, body), None
             if parts == ["editions"]:
                 return 201, publication.publish(state, revision, body), None

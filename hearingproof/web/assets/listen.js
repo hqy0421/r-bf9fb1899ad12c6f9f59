@@ -4,6 +4,10 @@ import {
 } from "./ui.js";
 
 function clipLink(clip) {
+    if (clip?.kind === "combined") {
+        const quoteId = clip.quote_id ?? clip.id;
+        return `/quotes/${encodeURIComponent(quoteId)}/audio`;
+    }
     if (clip.full) return "/recording.wav";
     const {start_ms, end_ms, channel} = clip;
     return query("/clip", {start_ms, end_ms, channel});

@@ -1,5 +1,5 @@
 import {
-    accept, action, api, badge, choice, columns, details, element, field, idPath, input,
+    accept, action, api, badge, choice, clock, columns, details, element, field, idPath, input,
     muted, notice, panel, query, required, row, span, stack, table, title,
 } from "./ui.js";
 
@@ -7,16 +7,46 @@ function anchor(item) {
     return `${item.from} – ${item.to} · ${item.channel}`;
 }
 
+function basisRecords(basis) {
+    return [["Observation", basis.observation_id], ["Recognizer", basis.recognizer],
+        ["Editor", basis.editor], ["Review reason", basis.editor_reason],
+        ["Selected by", basis.selector], ["Selection reason", basis.selection_reason],
+        ["Decisions", (basis.decisions ?? []).map(decision => `${decision.objection_id} ${decision.action}`).join(", ")]];
+}
+
+function segmentCard(segment, play) {
+    return element("article", {class: "card stack segment-card"},
+        row(element("strong", {}, segment.speaker.label), muted(anchor(segment.anchor)),
+            action("Listen to segment", () => play(segment.anchor,
+                `${segment.speaker.label} · ${anchor(segment.anchor)}`))),
+        element("p", {class: "quote"}, segment.text),
+        element("details", {}, element("summary", {}, "Basis for this segment"),
+            details(basisRecords(segment.basis))));
+}
+
+function combinedLine(item, play) {
+    const audioAnchor = item.anchor;
+    return element("article", {class: "card stack combined-citation"},
+        row(element("strong", {}, item.speaker.label),
+            badge(`Joined ${item.segments.length} segments`),
+            muted(`${clock(audioAnchor.duration_ms)} spoken · ${clock(audioAnchor.gap_ms)} interruption gap skipped`)),
+        element("p", {class: "quote"}, item.text),
+        row(action("Play combined (skip interruption)",
+            () => play(audioAnchor, `Combined quotation ${item.quote_id} · ${clock(audioAnchor.duration_ms)} of resident speech`),
+            {class: "primary"})),
+        ...item.segments.map(segment => segmentCard(segment, play)));
+}
+
 function line(item, play) {
+    if (item.kind === "combined" && Array.isArray(item.segments) && item.segments.length > 1) {
+        return combinedLine(item, play);
+    }
     return element("article", {class: "card stack"},
         row(element("strong", {}, item.speaker.label), muted(anchor(item.anchor)),
             action("Listen", () => play(item.anchor, item.quote_id))),
         element("p", {class: "quote"}, item.text),
         element("details", {}, element("summary", {}, "Citation basis"),
-            details([["Observation", item.basis.observation_id], ["Recognizer", item.basis.recognizer],
-                ["Editor", item.basis.editor], ["Review reason", item.basis.editor_reason],
-                ["Selected by", item.basis.selector], ["Selection reason", item.basis.selection_reason],
-                ["Decisions", item.basis.decisions.map(decision => `${decision.objection_id} ${decision.action}`).join(", ")]])));
+            details(basisRecords(item.basis))));
 }
 
 function editionBody(edition, context) {
@@ -58,13 +88,64 @@ function createEdition(quotes, drafts, context) {
     const reason = input("", {maxlength: 400});
     const plan = [{title: "", ids: []}];
     const find = input("", {type: "search", placeholder: "Find an excerpt or speaker"});
-    const quoteByID = new Map(quotes.map(item => [item.id, item]));
+    let quoteByID = new Map(quotes.map(item => [item.id, item]));
     const showUnavailable = element("input", {type: "checkbox"});
     const choices = stack();
     const composition = stack();
     const preview = stack();
     let currentSection = 0;
     let verified;
+    let refreshCombinePicks = () => {};
+
+    async function reloadQuotes() {
+        const result = await api("/tools/quotes");
+        quotes.splice(0, quotes.length, ...result.quotes);
+        quoteByID = new Map(quotes.map(item => [item.id, item]));
+        renderQuotes();
+        renderPlan();
+        refreshCombinePicks();
+    }
+
+    function combineTool() {
+        const picked = new Set();
+        const join = input("", {maxlength: 16, placeholder: "auto"});
+        const reason = input("", {maxlength: 400, placeholder: "What supports joining these segments?"});
+        const pickList = stack();
+        function renderPicks() {
+            const candidates = quotes.filter(item => item.kind !== "combined" && item.status === "Available");
+            picked.clear();
+            pickList.replaceChildren(...(candidates.length ? candidates.map(item => {
+                const checkbox = element("input", {type: "checkbox", "aria-label": `Select quote ${item.id}`});
+                checkbox.addEventListener("change", () => {
+                    if (checkbox.checked) picked.add(item.id);
+                    else picked.delete(item.id);
+                });
+                return element("label", {class: "row combine-pick"}, checkbox,
+                    element("span", {}, `${item.id} · ${item.speaker} · ${item.excerpt}`));
+            }) : [muted("Accept the two segments on the Review page and create a quote for each, then return here.")]));
+        }
+        refreshCombinePicks = renderPicks;
+        renderPicks();
+        const submit = action("Create combined quotation", accept(async () => {
+            const ids = [...picked];
+            if (ids.length < 2) throw new Error("Pick at least two quote segments from the same speaker.");
+            const body = {quote_ids: ids, actor: context.getActor(),
+                reason: required(reason, "Combination reason")};
+            if (join.value.trim()) body.join = join.value.trim();
+            const saved = await api("/quotes/combined", body);
+            reason.value = "";
+            join.value = "";
+            await reloadQuotes();
+            notice(`Combined quote ${saved.id} joins ${saved.segments.length} segments and is ready to add.`);
+        }), {class: "primary"});
+        return element("details", {class: "card combine-tool"},
+            element("summary", {}, "Combine an interrupted utterance (combined quote)"),
+            stack(muted("Pick two or more quotes of the same speaker that one interruption split apart. " +
+                "Playback of the combined quote concatenates only the used segments and skips the middle interjection; " +
+                "each segment keeps its own observation and editorial basis."),
+                pickList, field("Join separator (blank = automatic)", join),
+                field("Combination reason", reason), submit));
+    }
 
     function openDraft(item) {
         loaded = item;
@@ -136,8 +217,11 @@ function createEdition(quotes, drafts, context) {
         if (!available.length) choices.replaceChildren(muted("No matching quotes. Select excerpts from accepted transcript lines."));
         else choices.replaceChildren(...available.map(item => {
             const used = plan.some(section => section.ids.includes(item.id));
+            const rangeLabel = item.kind === "combined"
+                ? `${item.id} · joined ${item.segment_count} segments · ${clock(item.duration_ms)} spoken · ${clock(item.gap_ms)} gap skipped · ${item.channel}`
+                : `${item.id} · ${span(item)}`;
             return element("article", {class: "card stack"},
-                row(badge(item.status), element("strong", {}, item.speaker), muted(`${item.id} · ${span(item)}`)),
+                row(badge(item.status), element("strong", {}, item.speaker), muted(rangeLabel)),
                 element("p", {class: "quote"}, item.excerpt),
                 row(action("Listen", () => context.play(item)), action(used ? "In edition" : "Add to section", () => {
                     plan[currentSection].ids.push(item.id);
@@ -236,7 +320,8 @@ function createEdition(quotes, drafts, context) {
     renderPlan();
     clearPreview();
     renderDrafts();
-    const library = panel(element("h2", {}, "Quote library"), field("Search quotes", find),
+    const library = panel(element("h2", {}, "Quote library"), combineTool(),
+        field("Search quotes", find),
         element("label", {class: "row"}, showUnavailable, "Include unavailable quotes"), choices);
     const draft = panel(element("h2", {}, "Compose edition"), draftStatus, field("Edition title", name), composition,
         action("Add section", () => {
@@ -278,8 +363,12 @@ function compare(editions, context) {
     const later = choice(options, options[options.length - 1][0]);
     const output = stack();
     function itemLabel(item) {
-        return item ? row(muted(`${item.section}.${item.ordinal} · ${item.heading} · ${item.speaker.label}`),
-            item.text, action("Listen", () => context.play(item.anchor))) : "—";
+        if (!item) return "—";
+        const label = item.anchor?.kind === "combined"
+            ? `Combined ${item.quote_id ?? ""} · ${clock(item.anchor.duration_ms)} spoken`
+            : undefined;
+        return row(muted(`${item.section}.${item.ordinal} · ${item.heading} · ${item.speaker.label}`),
+            item.text, action("Listen", () => context.play(item.anchor, label)));
     }
     return panel(element("h2", {}, "Compare published versions"),
         row(field("Earlier", earlier), field("Later", later), action("Compare", accept(async () => {

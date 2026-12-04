@@ -24,6 +24,17 @@ def describe(state, item):
             if row is None:
                 issues.append({"section": index, "quote_id": identifier, "reason": "Missing quote"})
                 continue
+            if row.get("kind") == "combined":
+                for spec in row["segments"]:
+                    revision_id = spec["revision_id"]
+                    revision = state["revisions"][revision_id]
+                    if not is_active(state, revision):
+                        issues.append({"section": index, "quote_id": identifier,
+                                       "reason": f"Superseded segment {revision_id}"})
+                    elif open_disputes(state, revision_id):
+                        issues.append({"section": index, "quote_id": identifier,
+                                       "reason": f"Open objection on segment {revision_id}"})
+                continue
             revision = state["revisions"][row["revision_id"]]
             if not is_active(state, revision):
                 issues.append({"section": index, "quote_id": identifier, "reason": "Superseded revision"})

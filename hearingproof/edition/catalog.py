@@ -7,9 +7,53 @@ from ..storage.ledger import require
 from ..review.editorial import is_active, open_disputes
 
 
+def quote_status(state, revision_ids):
+    active_rows = [state["revisions"][ident] for ident in revision_ids if ident in state["revisions"]]
+    if any(not is_active(state, row) for row in active_rows):
+        return "Historical revision"
+    if any(open_disputes(state, row["id"]) for row in active_rows):
+        return "Open objection"
+    return "Available"
+
+
+def quote_objections(state, revision_ids):
+    return [item["id"] for ident in revision_ids
+            for item in open_disputes(state, ident)]
+
+
 def quotes(state):
     result = []
     for selection in state["quotes"].values():
+        if selection.get("kind") == "combined":
+            segments = []
+            speaker_ids = []
+            channels = []
+            speech_ms = 0
+            for spec in selection["segments"]:
+                row = state["revisions"][spec["revision_id"]]
+                speaker_ids.append(row["speaker"])
+                channels.append(row["channel"])
+                speech_ms += row["end_ms"] - row["start_ms"]
+                segments.append({
+                    "revision_id": row["id"], "excerpt": spec["excerpt"],
+                    "start_ms": row["start_ms"], "end_ms": row["end_ms"],
+                    "channel": row["channel"], "speaker": state["speakers"][row["speaker"]],
+                })
+            ordered = sorted(segments, key=lambda item: (item["start_ms"], item["end_ms"]))
+            span_ms = ordered[-1]["end_ms"] - ordered[0]["start_ms"]
+            speaker_id = speaker_ids[0] if len(set(speaker_ids)) == 1 else None
+            result.append({
+                **selection,
+                "kind": "combined",
+                "status": quote_status(state, [spec["revision_id"] for spec in selection["segments"]]),
+                "speaker": state["speakers"][speaker_id] if speaker_id else "Multiple speakers",
+                "channel": channels[0] if len(set(channels)) == 1 else "multiple",
+                "start_ms": ordered[0]["start_ms"], "end_ms": ordered[-1]["end_ms"],
+                "duration_ms": speech_ms, "span_ms": span_ms, "gap_ms": span_ms - speech_ms,
+                "segment_count": len(segments), "segments": ordered,
+                "objections": quote_objections(state, [spec["revision_id"] for spec in selection["segments"]]),
+            })
+            continue
         row = state["revisions"][selection["revision_id"]]
         disputes = open_disputes(state, row["id"])
         status = "Historical revision" if not is_active(state, row) else "Open objection" if disputes else "Available"

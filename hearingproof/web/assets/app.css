@@ -317,3 +317,28 @@ dd {
     .panel, .card { border: 0; }
     article, tr { break-inside: avoid; }
 }
+
+/* Combined quotations: one skipped-gap citation with per-segment evidence. */
+.combine-tool summary {
+    cursor: pointer;
+    font-weight: 600;
+}
+.combine-pick {
+    align-items: flex-start;
+    padding: 4px 0;
+}
+.combine-pick input {
+    margin-top: 4px;
+}
+.combined-citation {
+    border-left: 4px solid var(--primary);
+    background: var(--highlight);
+}
+.segment-card {
+    background: var(--paper);
+    border-style: dashed;
+    margin-left: 14px;
+}
+.segment-card .quote {
+    margin: 4px 0;
+}
